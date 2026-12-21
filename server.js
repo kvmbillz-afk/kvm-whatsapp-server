@@ -1,7 +1,7 @@
 const express = require('express');
 const fs = require('fs');
 const qrcode = require('qrcode');
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, jidNormalizedUser } = require('@whiskeysockets/baileys');
 const app = express();
 app.use(express.json());
 app.use((req, res, next) => {
@@ -25,7 +25,8 @@ async function startClient(uid) {
     syncFullHistory: false,
     connectTimeoutMs: 60000,
     defaultQueryTimeoutMs: 60000,
-    keepAliveIntervalMs: 10000
+    keepAliveIntervalMs: 10000,
+    markOnlineOnConnect: false
   });
   socks[uid] = sock;
   sock.ev.on('creds.update', saveCreds);
@@ -53,7 +54,7 @@ async function startClient(uid) {
   });
   return sock;
 }
-app.get('/', (req, res) => res.send('KVM Server Chalu ✅'));
+app.get('/', (req, res) => res.send('KVM Server Chalu ✅ - Latest Baileys'));
 app.get('/qr/:uid', async (req, res) => {
   const uid = String(req.params.uid);
   if (!socks[uid] && !qrStore[uid]) { await startClient(uid); await new Promise(r => setTimeout(r, 3000)); }
@@ -79,7 +80,7 @@ app.get('/reset/:uid', async (req, res) => {
   } catch (e) { res.json({ status: 'error', msg: e.message }); }
 });
 
-// SEND - FINAL FIX - Self wali Line Hata Di
+// SEND - FINAL - jidNormalizedUser + waitForSocketOpen
 app.post('/send', async (req, res) => {
   const { user_id, to, message } = req.body;
   if (!to || !message) return res.json({ success: false, msg: 'to aur message chahiye' });
@@ -90,15 +91,20 @@ app.post('/send', async (req, res) => {
   try {
     let clean = String(to).replace(/\D/g, '');
     if (clean.length === 10) clean = '91' + clean;
-    let jid = clean + '@s.whatsapp.net';
+    // Socket Open hone ka Wait karo - Nahi to bad-request aata hai
+    try { await sock.waitForSocketOpen(); } catch(e) {}
+    let jid = jidNormalizedUser(clean + '@s.whatsapp.net');
     try {
       const check = await sock.onWhatsApp(clean);
       console.log('onWhatsApp Check:', JSON.stringify(check));
       if (check && check[0]) {
-        if (check[0].exists) jid = check[0].jid;
-        else return res.json({ success: false, msg: 'Ye Number WhatsApp pe nahi hai - ' + clean });
+        if (check[0].exists) {
+          jid = jidNormalizedUser(check[0].jid);
+        } else {
+          return res.json({ success: false, msg: 'Ye Number WhatsApp pe nahi hai - ' + clean });
+        }
       }
-    } catch (e) { console.log('onWhatsApp Fail - Direct Bhej Raha:', e.message); }
+    } catch (e) { console.log('onWhatsApp Fail:', e.message); }
     console.log('Sending to JID:', jid);
     await sock.sendMessage(jid, { text: message });
     res.json({ success: true });
