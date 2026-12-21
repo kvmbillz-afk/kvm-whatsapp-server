@@ -79,7 +79,7 @@ app.get('/reset/:uid', async (req, res) => {
   } catch (e) { res.json({ status: 'error', msg: e.message }); }
 });
 
-// SEND - LID FIX - bad-request ka Final Ilaj
+// SEND - FINAL FIX - Self wali Line Hata Di
 app.post('/send', async (req, res) => {
   const { user_id, to, message } = req.body;
   if (!to || !message) return res.json({ success: false, msg: 'to aur message chahiye' });
@@ -90,7 +90,6 @@ app.post('/send', async (req, res) => {
   try {
     let clean = String(to).replace(/\D/g, '');
     if (clean.length === 10) clean = '91' + clean;
-    // 1. WhatsApp pe hai ya nahi + Sahi JID (LID) lo
     let jid = clean + '@s.whatsapp.net';
     try {
       const check = await sock.onWhatsApp(clean);
@@ -100,11 +99,6 @@ app.post('/send', async (req, res) => {
         else return res.json({ success: false, msg: 'Ye Number WhatsApp pe nahi hai - ' + clean });
       }
     } catch (e) { console.log('onWhatsApp Fail - Direct Bhej Raha:', e.message); }
-    // 2. Khud ko bhej raha hai to Apni ID use karo
-    const myNum = (sock.user?.id || '').split(':')[0];
-    if (clean === myNum || clean === '91' + myNum || myNum === clean) {
-      jid = sock.user.id;
-    }
     console.log('Sending to JID:', jid);
     await sock.sendMessage(jid, { text: message });
     res.json({ success: true });
