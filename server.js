@@ -16,12 +16,10 @@ let socks = {};
 async function startClient(uid) {
   uid = String(uid);
   if (socks[uid]) return socks[uid];
-  console.log('Starting Client - ' + uid);
   const { state, saveCreds } = await useMultiFileAuthState('./auth_' + uid);
   const { version } = await fetchLatestBaileysVersion();
   const sock = makeWASocket({
-    auth: state,
-    version: version,
+    auth: state, version: version,
     printQRInTerminal: false,
     browser: ['KVM Messenger', 'Chrome', '1.0'],
     syncFullHistory: false,
@@ -33,20 +31,16 @@ async function startClient(uid) {
   sock.ev.on('creds.update', saveCreds);
   sock.ev.on('connection.update', async (u) => {
     const { connection, lastDisconnect, qr } = u;
-    console.log('Update - ' + uid + ' - ' + connection + ' - QR:' + (qr ? 'YES' : 'NO'));
     if (qr) {
       const img = await qrcode.toDataURL(qr);
       qrStore[uid] = { qr: img, status: 'waiting', phone: '', pairing: '' };
     }
     if (connection === 'open') {
-      // FIX - sock.user khali ho to Error nahi aayega
       const num = (sock.user?.id || '').split(':')[0] || '';
       qrStore[uid] = { qr: '', status: 'connected', phone: num, pairing: '' };
-      console.log('Connected - ' + uid + ' - ' + num);
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
-      console.log('Closed - ' + uid + ' - Code: ' + code);
       delete socks[uid];
       if (code !== DisconnectReason.loggedOut) {
         qrStore[uid] = { qr: '', status: 'disconnected', phone: '', pairing: '' };
@@ -59,7 +53,7 @@ async function startClient(uid) {
   });
   return sock;
 }
-app.get('/', (req, res) => res.send('KVM Multiuser Server Chalu Hai ✅'));
+app.get('/', (req, res) => res.send('KVM Server Chalu ✅'));
 app.get('/qr/:uid', async (req, res) => {
   const uid = String(req.params.uid);
   if (!socks[uid] && !qrStore[uid]) { await startClient(uid); await new Promise(r => setTimeout(r, 3000)); }
@@ -84,22 +78,40 @@ app.get('/reset/:uid', async (req, res) => {
     res.json({ status: 'reset done' });
   } catch (e) { res.json({ status: 'error', msg: e.message }); }
 });
+
+// SEND - LID FIX - bad-request ka Final Ilaj
 app.post('/send', async (req, res) => {
   const { user_id, to, message } = req.body;
   if (!to || !message) return res.json({ success: false, msg: 'to aur message chahiye' });
-  if (!user_id) return res.json({ success: false, msg: 'user_id chahiye' });
   const uid = String(user_id);
   let sock = socks[uid];
-  if (!sock) { await startClient(uid); await new Promise(r => setTimeout(r, 2000)); sock = socks[uid]; }
-  if (!sock) return res.json({ success: false, msg: 'Not Connected - Pehle QR Scan Karo - ' + uid });
+  if (!sock) { await startClient(uid); await new Promise(r => setTimeout(r, 3000)); sock = socks[uid]; }
+  if (!sock) return res.json({ success: false, msg: 'Not Connected' });
   try {
     let clean = String(to).replace(/\D/g, '');
     if (clean.length === 10) clean = '91' + clean;
-    if (clean.length < 12) return res.json({ success: false, msg: 'Galat Number' });
-    const jid = clean + '@s.whatsapp.net';
+    // 1. WhatsApp pe hai ya nahi + Sahi JID (LID) lo
+    let jid = clean + '@s.whatsapp.net';
+    try {
+      const check = await sock.onWhatsApp(clean);
+      console.log('onWhatsApp Check:', JSON.stringify(check));
+      if (check && check[0]) {
+        if (check[0].exists) jid = check[0].jid;
+        else return res.json({ success: false, msg: 'Ye Number WhatsApp pe nahi hai - ' + clean });
+      }
+    } catch (e) { console.log('onWhatsApp Fail - Direct Bhej Raha:', e.message); }
+    // 2. Khud ko bhej raha hai to Apni ID use karo
+    const myNum = (sock.user?.id || '').split(':')[0];
+    if (clean === myNum || clean === '91' + myNum || myNum === clean) {
+      jid = sock.user.id;
+    }
+    console.log('Sending to JID:', jid);
     await sock.sendMessage(jid, { text: message });
     res.json({ success: true });
-  } catch (e) { res.json({ success: false, msg: e.message }); }
+  } catch (e) {
+    console.log('SEND ERROR:', e.message);
+    res.json({ success: false, msg: e.message });
+  }
 });
 const PORT = process.env.PORT || 10000;
 app.listen(PORT, () => console.log('Server Chalu - Port ' + PORT));
