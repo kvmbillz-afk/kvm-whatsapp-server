@@ -63,7 +63,6 @@ async function startClient(uid) {
       delete socks[uid];
       if (code !== DisconnectReason.loggedOut) {
         qrStore[uid] = { qr: '', status: 'disconnected', phone: '', pairing: '' };
-        // 5 Sec baad Auto Restart
         setTimeout(() => startClient(uid), 5000);
       } else {
         qrStore[uid] = { qr: '', status: 'disconnected', phone: '', pairing: '' };
@@ -77,7 +76,6 @@ async function startClient(uid) {
 
 app.get('/', (req, res) => res.send('KVM Multiuser Server Chalu Hai ✅ - kvm + Mobile ID Wala'));
 
-// QR - Agar Client Start nahi hai to Auto Start karega
 app.get('/qr/:uid', async (req, res) => {
   const uid = String(req.params.uid);
   if (!socks[uid] && !qrStore[uid]) {
@@ -87,21 +85,18 @@ app.get('/qr/:uid', async (req, res) => {
   res.json(qrStore[uid] || { status: 'waiting', qr: '', phone: '', pairing: '' });
 });
 
-// Status Check - Dashboard ke liye
 app.get('/status/:uid', async (req, res) => {
   const uid = String(req.params.uid);
   if (!socks[uid] && !qrStore[uid]) await startClient(uid);
   res.json(qrStore[uid] || { status: 'waiting', qr: '', phone: '', pairing: '' });
 });
 
-// Connect - QR Start karne ke liye
 app.get('/connect/:uid', async (req, res) => {
   const uid = String(req.params.uid);
   if (!socks[uid]) await startClient(uid);
   res.json({ status: 'starting', qr: qrStore[uid]?.qr || '' });
 });
 
-// Reset - Logout + Session Delete
 app.get('/reset/:uid', async (req, res) => {
   const uid = String(req.params.uid);
   try {
@@ -112,8 +107,7 @@ app.get('/reset/:uid', async (req, res) => {
   } catch (e) { res.json({ status: 'error', msg: e.message }); }
 });
 
-// SEND - Multiuser - API Key Check NAHI hai - Kyuki Har User ki Alag Key hai
-// Portal apni DB se API Key Check karega, Server sirf user_id se bhejega
+// SEND - FIXED - Number Sahi Karne Wala
 app.post('/send', async (req, res) => {
   const { user_id, to, message } = req.body;
   if (!to || !message) return res.json({ success: false, msg: 'to aur message chahiye' });
@@ -129,7 +123,12 @@ app.post('/send', async (req, res) => {
   if (!sock) return res.json({ success: false, msg: 'Not Connected - Pehle QR Scan Karo - ' + uid });
 
   try {
-    const jid = to.replace(/\D/g, '') + '@s.whatsapp.net';
+    // FIX - Number Normalise - 10 Digit ho to 91 lagao
+    let clean = String(to).replace(/\D/g, '');
+    if (clean.length === 10) clean = '91' + clean;
+    if (clean.length === 12 && clean.startsWith('91')) { /* sahi hai */ }
+    if (clean.length < 12) return res.json({ success: false, msg: 'Galat Number - 10 Digit ka Mobile daalo' });
+    const jid = clean + '@s.whatsapp.net';
     await sock.sendMessage(jid, { text: message });
     res.json({ success: true });
   } catch (e) {
