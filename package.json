@@ -8,6 +8,7 @@
   "dependencies": {
     "@whiskeysockets/baileys": "latest",
     "express": "latest",
-    "qrcode": "latest"
+    "qrcode": "latest",
+    "mysql2": "latest"
   }
 }
