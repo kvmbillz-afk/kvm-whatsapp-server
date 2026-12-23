@@ -22,9 +22,9 @@ async function getDB(){
   try{
     db = mysql.createPool({
       host: process.env.DB_HOST || 'localhost',
-      user: process.env.DB_USER || 'root',
-      password: process.env.DB_PASS || '',
-      database: process.env.DB_NAME || 'kvm_portal',
+      user: process.env.DB_USER || 'athoonli_whatsapp',
+      password: process.env.DB_PASS || 'athoonli_whatsapp',
+      database: process.env.DB_NAME || 'athoonli_whatsapp',
       waitForConnections: true
     });
     // Table Auto Bana Do - Tujhe phpMyAdmin me Banana Nahi Padega
