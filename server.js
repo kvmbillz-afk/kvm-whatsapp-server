@@ -2,11 +2,10 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const qrcode = require('qrcode');
-const mysql = require('mysql2/promise');
 const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, jidNormalizedUser } = require('@whiskeysockets/baileys');
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: '50mb' }));
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Headers', '*');
@@ -15,54 +14,38 @@ app.use((req, res, next) => {
   next();
 });
 
-// ===== DB CONFIG - Sab Render Environment se Aayega - Code me Koi Password Nahi =====
-let db = null;
-async function getDB(){
-  if(db) return db;
-  if(!process.env.DB_HOST || !process.env.DB_USER || !process.env.DB_PASS || !process.env.DB_NAME){
-    console.log("⚠️ DB ENV Missing - DB_HOST / DB_USER / DB_PASS / DB_NAME Render me Daalo");
+// ===== Session PHP API se Save/Load - DB Direct Nahi =====
+async function sessionApi(data){
+  if(!process.env.SESSION_API_URL || !process.env.SESSION_SECRET){
+    console.log("⚠️ SESSION_API_URL / SESSION_SECRET Render me Daalo");
     return null;
   }
   try{
-    db = mysql.createPool({
-      host: process.env.DB_HOST,
-      user: process.env.DB_USER,
-      password: process.env.DB_PASS,
-      database: process.env.DB_NAME,
-      waitForConnections: true,
-      connectionLimit: 5,
-      connectTimeout: 10000
+    const r = await fetch(process.env.SESSION_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Secret': process.env.SESSION_SECRET },
+      body: JSON.stringify(data)
     });
-    await db.query(`CREATE TABLE IF NOT EXISTS whatsapp_sessions (
-      user_id VARCHAR(50) PRIMARY KEY,
-      creds TEXT,
-      keys_json LONGTEXT,
-      phone VARCHAR(20) DEFAULT NULL,
-      status VARCHAR(20) DEFAULT 'disconnected',
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-    )`);
-    console.log("✅ DB Connected - whatsapp_sessions Table Ready");
+    const d = await r.json();
+    if(!d.ok) console.log("Session API Error:", d.msg || r.status);
+    return d;
   }catch(e){
-    console.log("❌ DB Connect Fail:", e.message);
-    db = null;
+    console.log("Session API Fail:", e.message);
+    return null;
   }
-  return db;
 }
-getDB();
 
-// ===== DB se Session Load Karo -> /tmp me Likho =====
+// ===== API se Session Load Karo -> /tmp me Likho =====
 async function loadFromDB(uid){
   const dir = `/tmp/auth_${uid}`;
   try{
-    const pool = await getDB();
-    if(!pool) return dir;
-    const [rows] = await pool.query("SELECT creds, keys_json FROM whatsapp_sessions WHERE user_id=?", [uid]);
-    if(rows.length && rows[0].creds){
+    const d = await sessionApi({ action: 'load', uid });
+    if(d && d.creds){
       if(!fs.existsSync(dir)) fs.mkdirSync(dir, {recursive:true});
-      fs.writeFileSync(path.join(dir,'creds.json'), rows[0].creds);
-      if(rows[0].keys_json){
+      fs.writeFileSync(path.join(dir,'creds.json'), d.creds);
+      if(d.keys_json){
         try{
-          const keys = JSON.parse(rows[0].keys_json);
+          const keys = JSON.parse(d.keys_json);
           for(let fname in keys){
             const full = path.join(dir, fname);
             const folder = path.dirname(full);
@@ -71,17 +54,15 @@ async function loadFromDB(uid){
           }
         }catch(e){ console.log("Keys Parse Error:", e.message); }
       }
-      console.log(`✅ Session DB se Load: ${uid}`);
+      console.log(`✅ Session Load: ${uid}`);
     }
-  }catch(e){ console.log("Load DB Error:", e.message); }
+  }catch(e){ console.log("Load Error:", e.message); }
   return dir;
 }
 
-// ===== /tmp se Session Utha ke DB me Save Karo =====
+// ===== /tmp se Session Utha ke API se Save Karo =====
 async function saveToDB(uid, dir){
   try{
-    const pool = await getDB();
-    if(!pool) return;
     const credsPath = path.join(dir,'creds.json');
     if(!fs.existsSync(credsPath)) return;
     const creds = fs.readFileSync(credsPath,'utf8');
@@ -97,12 +78,9 @@ async function saveToDB(uid, dir){
       };
       walk(dir);
     }catch(e){}
-    await pool.query(
-      "INSERT INTO whatsapp_sessions (user_id, creds, keys_json, status) VALUES (?,?,?,'connected') ON DUPLICATE KEY UPDATE creds=VALUES(creds), keys_json=VALUES(keys_json), status='connected'",
-      [uid, creds, JSON.stringify(keysObj)]
-    );
-    console.log(`💾 Session DB me Save: ${uid}`);
-  }catch(e){ console.log("Save DB Error:", e.message); }
+    const d = await sessionApi({ action: 'save', uid, creds, keys_json: JSON.stringify(keysObj) });
+    if(d && d.ok) console.log(`💾 Session Save: ${uid}`);
+  }catch(e){ console.log("Save Error:", e.message); }
 }
 
 let qrStore = {};
@@ -143,25 +121,18 @@ async function startClient(uid) {
     if (connection === 'open') {
       const num = (sock.user?.id || '').split(':')[0] || '';
       qrStore[uid] = { qr: '', status: 'connected', phone: num, pairing: '' };
-      try{
-        const pool = await getDB();
-        if(pool) await pool.query("UPDATE whatsapp_sessions SET status='connected', phone=? WHERE user_id=?", [num, uid]);
-      }catch(e){}
       await saveToDB(uid, authDir);
+      await sessionApi({ action: 'status', uid, status: 'connected', phone: num });
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
       delete socks[uid];
+      qrStore[uid] = { qr: '', status: 'disconnected', phone: '', pairing: '' };
       if (code !== DisconnectReason.loggedOut) {
-        qrStore[uid] = { qr: '', status: 'disconnected', phone: '', pairing: '' };
         setTimeout(() => startClient(uid), 5000);
       } else {
-        qrStore[uid] = { qr: '', status: 'disconnected', phone: '', pairing: '' };
-        try{
-          const pool = await getDB();
-          if(pool) await pool.query("DELETE FROM whatsapp_sessions WHERE user_id=?", [uid]);
-          fs.rmSync(authDir, { recursive: true, force: true });
-        }catch(e){}
+        await sessionApi({ action: 'delete', uid });
+        try{ fs.rmSync(authDir, { recursive: true, force: true }); }catch(e){}
       }
     }
   });
@@ -193,7 +164,7 @@ app.get('/reset/:uid', async (req, res) => {
   try {
     if (socks[uid]) { try { await socks[uid].logout(); } catch (e) {} delete socks[uid]; }
     delete qrStore[uid];
-    try{ const pool = await getDB(); if(pool) await pool.query("DELETE FROM whatsapp_sessions WHERE user_id=?", [uid]); }catch(e){}
+    await sessionApi({ action: 'delete', uid });
     try{ fs.rmSync(`/tmp/auth_${uid}`, { recursive: true, force: true }); }catch(e){}
     res.json({ status: 'reset done' });
   } catch (e) { res.json({ status: 'error', msg: e.message }); }
@@ -213,7 +184,6 @@ app.post('/send', async (req, res) => {
     let jid = jidNormalizedUser(clean + '@s.whatsapp.net');
     try {
       const check = await sock.onWhatsApp(clean);
-      console.log('onWhatsApp Check:', JSON.stringify(check));
       if (check && check[0]) {
         if (check[0].exists) {
           jid = jidNormalizedUser(check[0].jid);
@@ -222,7 +192,6 @@ app.post('/send', async (req, res) => {
         }
       }
     } catch (e) { console.log('onWhatsApp Fail:', e.message); }
-    console.log('Sending to JID:', jid);
     await sock.sendMessage(jid, { text: message });
     res.json({ success: true });
   } catch (e) {
